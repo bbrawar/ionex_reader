@@ -10,6 +10,7 @@ read_ionex          Read an IONEX file → xr.Dataset (TEC + RMS maps).
 get_grid            Parse lat/lon/height grid from an IONEX header string.
 get_epoch           Extract the UTC epoch from a single map block.
 get_metadata        Extract version and provenance metadata from the header.
+get_exponent        Read the EXPONENT scaling record from a header or map block.
 parse_map           Parse a raw TEC map block → numpy array.
 parse_rms_map       Parse a raw RMS map block → numpy array.
 plot_tec_map        Plot a VTEC map (with optional terminator / geomag lines).
@@ -32,6 +33,7 @@ from ionex_reader.ionex import (
     get_grid,
     get_epoch,
     get_metadata,
+    get_exponent,
     # --- low-level parsers (useful for custom pipelines) ---
     parse_map,
     parse_rms_map,
@@ -52,6 +54,7 @@ __all__ = [
     'get_grid',
     'get_epoch',
     'get_metadata',
+    'get_exponent',
     # parsers
     'parse_map',
     'parse_rms_map',

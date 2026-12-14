@@ -1,5 +1,5 @@
 """
-ionex.py  —  v0.3.0
+ionex.py  —  v0.3.1
 ====================
 Read and visualise IONEX ionospheric TEC maps as xarray Datasets.
 
@@ -8,6 +8,21 @@ Author : Bhuvnesh Brawar  <bbrawar@gmail.com>
 
 Changelog
 ---------
+v0.3.1
+  * BUG FIX  — the EXPONENT record (header default and per-map override) is
+               now honoured; values were always scaled by 10**-1 before.
+  * BUG FIX  — the IONEX "no value" marker 9999 is converted to NaN instead
+               of appearing as 999.9 TECU.
+  * BUG FIX  — a malformed map block no longer shifts TEC values onto the
+               wrong epoch, and RMS maps are matched to TEC maps by epoch.
+  * BUG FIX  — get_grid() no longer raises UnboundLocalError when the
+               HGT1 / HGT2 / DHGT record is absent.
+  * BUG FIX  — get_metadata() reads PGM / RUN BY / DATE by its fixed columns,
+               so agencies whose names contain single spaces parse correctly.
+  * BUG FIX  — map plots honour ascending latitude grids (image was flipped)
+               and accept vmin / vmax / cmap (TEC > 100 TECU was clipped).
+  * QUALITY  — np.fromstring (deprecated) replaced.
+
 v0.3.0
   * BUG FIX  — latitude / longitude grids are now parsed directly from the
                IONEX header (LAT1/LAT2/DLAT, LON1/LON2/DLON/HGT) instead of
@@ -46,9 +61,10 @@ import matplotlib.pyplot as plt
 import matplotlib.patheffects as pe
 import xarray as xr
 import cartopy.crs as ccrs
+import cartopy.feature as cfeature
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 
-__version__ = '0.3.0'
+__version__ = '0.3.1'
 __author__  = 'Bhuvnesh Brawar'
 __email__   = 'bbrawar@gmail.com'
 
@@ -126,7 +142,8 @@ def get_grid(header):
         n_hgt = max(1, round(abs(hgt2 - hgt1) / dhgt) + 1) if dhgt != 0 else 1
         heights = np.linspace(hgt1, hgt2, n_hgt)
     else:
-        heights = np.array([hgt1])   # single shell from LON line
+        # HGT1 / HGT2 / DHGT is mandatory in IONEX; be lenient if absent.
+        heights = np.array([np.nan])
 
     # Build coordinate arrays — use round() to avoid floating-point drift
     # in np.arange, which can produce an extra spurious point.
@@ -175,7 +192,52 @@ def get_epoch(block):
     return datetime(year, month, day, hour, minute, second)
 
 
-def parse_map(block, exponent=-1):
+#: IONEX marker for "no value available" in TEC/RMS maps.
+_MISSING_VALUE = 9999
+
+
+def get_exponent(text, default=-1):
+    """
+    Return the value of the first ``EXPONENT`` record in *text*.
+
+    The header ``EXPONENT`` gives the default scaling for all maps; a map
+    block may carry its own ``EXPONENT`` record that overrides it.
+
+    Parameters
+    ----------
+    text : str
+        Header or map-block text.
+    default : int
+        Returned when no ``EXPONENT`` record is present (IONEX default -1).
+
+    Returns
+    -------
+    int
+    """
+    m = re.search(r'^\s*(-?\d+)\s+EXPONENT\s*$', text, re.MULTILINE)
+    return int(m.group(1)) if m else default
+
+
+def _parse_block(block, end_tag, label, exponent):
+    body = re.split(r'.*' + end_tag, block)[0]
+    parts = re.split(r'.*LAT/LON1/LON2/DLON/H\n', body)
+    rows = parts[1:]
+
+    if not rows:
+        raise ValueError(f"No latitude rows found in {label} map block.")
+
+    # A per-map EXPONENT record (before the first latitude row) wins over
+    # the value passed in from the header.
+    exponent = get_exponent(parts[0], default=-1 if exponent is None else exponent)
+
+    arrays = [np.array(r.split(), dtype=float) for r in rows if r.strip()]
+    _check_row_shapes(arrays, label)
+    data = np.stack(arrays)
+    data[data == _MISSING_VALUE] = np.nan
+    return data * 10.0**exponent
+
+
+def parse_map(block, exponent=None):
     """
     Parse a TEC map block into a 2-D numpy array.
 
@@ -183,30 +245,25 @@ def parse_map(block, exponent=-1):
     ----------
     block : str
         Raw text after ``START OF TEC MAP``.
-    exponent : int
-        Scaling exponent for raw integer values (default ``-1`` → ×0.1 TECU).
+    exponent : int or None
+        Scaling exponent for raw integer values.  ``None`` (default) uses the
+        block's own ``EXPONENT`` record if present, else ``-1`` (×0.1 TECU).
+        :func:`read_ionex` passes the header ``EXPONENT`` here.
 
     Returns
     -------
     np.ndarray, shape (n_lat, n_lon)
+        Values in TECU; the IONEX missing-value marker 9999 becomes NaN.
 
     Raises
     ------
     ValueError
         If no latitude rows are found, or if rows have inconsistent lengths.
     """
-    body = re.split(r'.*END OF TEC MAP', block)[0]
-    rows = re.split(r'.*LAT/LON1/LON2/DLON/H\n', body)[1:]
-
-    if not rows:
-        raise ValueError("No latitude rows found in TEC map block.")
-
-    arrays = [np.fromstring(r, sep=' ') for r in rows if r.strip()]
-    _check_row_shapes(arrays, 'TEC')
-    return np.stack(arrays) * 10**exponent
+    return _parse_block(block, 'END OF TEC MAP', 'TEC', exponent)
 
 
-def parse_rms_map(block, exponent=-1):
+def parse_rms_map(block, exponent=None):
     """
     Parse an RMS map block into a 2-D numpy array.
 
@@ -214,22 +271,14 @@ def parse_rms_map(block, exponent=-1):
     ----------
     block : str
         Raw text after ``START OF RMS MAP``.
-    exponent : int
-        Scaling exponent (default ``-1`` → ×0.1 TECU).
+    exponent : int or None
+        Scaling exponent (see :func:`parse_map`).
 
     Returns
     -------
     np.ndarray, shape (n_lat, n_lon)
     """
-    body = re.split(r'.*END OF RMS MAP', block)[0]
-    rows = re.split(r'.*LAT/LON1/LON2/DLON/H\n', body)[1:]
-
-    if not rows:
-        raise ValueError("No latitude rows found in RMS map block.")
-
-    arrays = [np.fromstring(r, sep=' ') for r in rows if r.strip()]
-    _check_row_shapes(arrays, 'RMS')
-    return np.stack(arrays) * 10**exponent
+    return _parse_block(block, 'END OF RMS MAP', 'RMS', exponent)
 
 
 def _check_row_shapes(arrays, label):
@@ -302,12 +351,13 @@ def get_metadata(header):
     if m:
         metadata['ionex_version'] = m.group(1)
 
-    m = re.search(
-        r'(.+?)\s{2,}(.+?)\s{2,}[\d]{2}-[A-Z]{3}-[\d]{2}.*PGM / RUN BY / DATE',
-        header,
-    )
-    if m:
-        metadata['run_by'] = m.group(2).strip()
+    # PGM / RUN BY / DATE is three fixed-width A20 fields (IONEX spec).
+    for line in header.splitlines():
+        if line[60:].strip() == 'PGM / RUN BY / DATE':
+            run_by = line[20:40].strip()
+            if run_by:
+                metadata['run_by'] = run_by
+            break
 
     return metadata
 
@@ -352,6 +402,8 @@ def read_ionex(filename, read_metadata=False):
 
     # --- grid (v0.3.0: read from header, not hardcoded) ---
     latitudes, longitudes, _ = get_grid(header)
+    exponent = get_exponent(header)
+    shape = (len(latitudes), len(longitudes))
 
     # --- TEC maps (required) ---
     tec_blocks = ionex_str.split('START OF TEC MAP')[1:]
@@ -361,33 +413,47 @@ def read_ionex(filename, read_metadata=False):
     tecmaps = []
     epochs  = []
     for block in tec_blocks:
+        # Parse epoch and map together so that a failure in either never
+        # leaves the two lists out of step.
         try:
-            tecmaps.append(parse_map(block))
-            epochs.append(get_epoch(block))
+            epoch = get_epoch(block)
+            tecmap = parse_map(block, exponent)
+            if tecmap.shape != shape:
+                raise ValueError(
+                    f"map shape {tecmap.shape} does not match header grid {shape}"
+                )
         except (ValueError, IndexError) as exc:
             warnings.warn(f"Skipping malformed TEC block: {exc}", UserWarning)
+            continue
+        tecmaps.append(tecmap)
+        epochs.append(epoch)
 
-    # --- RMS maps (optional) ---
+    if not tecmaps:
+        raise ValueError(f"No valid TEC maps could be parsed from '{filename}'.")
+
+    # --- RMS maps (optional) — matched to TEC maps by epoch ---
     rms_blocks = ionex_str.split('START OF RMS MAP')[1:]
-    if rms_blocks:
-        rmsmaps = []
-        for block in rms_blocks:
-            try:
-                rmsmaps.append(parse_rms_map(block))
-            except (ValueError, IndexError) as exc:
-                warnings.warn(f"Skipping malformed RMS block: {exc}", UserWarning)
-    else:
+    rms_by_epoch = {}
+    for block in rms_blocks:
+        try:
+            epoch = get_epoch(block)
+            rmsmap = parse_rms_map(block, exponent)
+            if rmsmap.shape != shape:
+                raise ValueError(
+                    f"map shape {rmsmap.shape} does not match header grid {shape}"
+                )
+        except (ValueError, IndexError) as exc:
+            warnings.warn(f"Skipping malformed RMS block: {exc}", UserWarning)
+            continue
+        rms_by_epoch[epoch] = rmsmap
+
+    if not rms_blocks:
         warnings.warn(
             f"'{filename}' contains no RMS maps. "
             "The 'rms' variable will be all-NaN.",
             UserWarning,
         )
-        shape = (len(tecmaps), len(latitudes), len(longitudes))
-        rmsmaps = [np.full((len(latitudes), len(longitudes)), np.nan)] * len(tecmaps)
-
-    # Align lengths (guard against partially malformed files)
-    n = min(len(tecmaps), len(rmsmaps), len(epochs))
-    tecmaps, rmsmaps, epochs = tecmaps[:n], rmsmaps[:n], epochs[:n]
+    rmsmaps = [rms_by_epoch.get(ep, np.full(shape, np.nan)) for ep in epochs]
 
     metadata = get_metadata(header)    if read_metadata else {}
     return _create_xarray(tecmaps, rmsmaps, epochs, latitudes, longitudes, metadata)
@@ -691,29 +757,39 @@ def _plot_geomagnetic_latitude_lines(ax,
 # 7.  MAP PLOTTING HELPERS
 # ===========================================================================
 
-def _map_extent(ds):
-    """Return the imshow/map extent (lon_min, lon_max, lat_min, lat_max)
-    from the Dataset coordinates so the extent always matches the actual grid."""
-    lon = ds.longitude.values if hasattr(ds, 'longitude') else np.array([-180, 180])
-    lat = ds.latitude.values  if hasattr(ds, 'latitude')  else np.array([-90,   90])
-    # Half-cell padding so pixels are centred on their coordinate
+def _map_extent(data):
+    """
+    Return ``(extent, origin)`` for ``imshow`` from a map's coordinates.
+
+    *extent* is ``(lon_min, lon_max, lat_min, lat_max)`` padded by half a cell
+    so pixels are centred on their coordinates; *origin* is ``'upper'`` for the
+    usual IONEX north-to-south latitude order and ``'lower'`` for ascending
+    latitudes.  Plain numpy arrays (no coordinates) are assumed to be global,
+    north-to-south.
+    """
+    try:
+        lon = np.asarray(data.longitude.values, dtype=float)
+        lat = np.asarray(data.latitude.values, dtype=float)
+    except AttributeError:
+        return (-180.0, 180.0, -90.0, 90.0), 'upper'
     dlon = abs(float(lon[1] - lon[0])) / 2 if lon.size > 1 else 0
     dlat = abs(float(lat[1] - lat[0])) / 2 if lat.size > 1 else 0
-    return (float(lon[0]) - dlon, float(lon[-1]) + dlon,
-            float(min(lat[0], lat[-1])) - dlat,
-            float(max(lat[0], lat[-1])) + dlat)
+    extent = (float(lon.min()) - dlon, float(lon.max()) + dlon,
+              float(lat.min()) - dlat, float(lat.max()) + dlat)
+    origin = 'lower' if lat.size > 1 and lat[-1] > lat[0] else 'upper'
+    return extent, origin
 
 
-def _base_map_fig(data, cmap, vmin, vmax, title, cbar_label, extent):
+def _base_map_fig(data, cmap, vmin, vmax, title, cbar_label, extent, origin='upper'):
     """Shared map-setup logic for TEC and RMS maps."""
     proj = ccrs.PlateCarree()
     fig, ax = plt.subplots(1, 1, subplot_kw=dict(projection=proj), figsize=(12, 5))
     ax.coastlines(resolution='110m', linewidth=0.8)
-    ax.add_feature(__import__('cartopy.feature', fromlist=['BORDERS']).BORDERS,
+    ax.add_feature(cfeature.BORDERS,
                    linewidth=0.4, alpha=0.6)
 
     h = ax.imshow(data, cmap=cmap, vmin=vmin, vmax=vmax,
-                  extent=extent, transform=proj, origin='upper')
+                  extent=extent, transform=proj, origin=origin)
 
     gl = ax.gridlines(draw_labels=True, linewidth=0.8, color='gray',
                       alpha=0.5, linestyle='--')
@@ -734,6 +810,9 @@ def _base_map_fig(data, cmap, vmin, vmax, title, cbar_label, extent):
 
 
 def plot_tec_map(tecmap,
+                 vmin=0,
+                 vmax=100,
+                 cmap='viridis',
                  add_geomagnetic_lines=False,
                  geomag_kw=None,
                  add_terminator=False,
@@ -747,6 +826,11 @@ def plot_tec_map(tecmap,
     tecmap : xr.DataArray or np.ndarray
         2-D TEC map, shape (n_lat, n_lon).  Passing an xr.DataArray is
         recommended so the epoch and grid are inferred automatically.
+    vmin, vmax : float or None
+        Colour-scale limits in TECU (default 0–100).  Pass ``vmax=None`` to
+        scale to the data, e.g. for solar-maximum days above 100 TECU.
+    cmap : str
+        Matplotlib colormap name (default ``'viridis'``).
     add_geomagnetic_lines : bool
         Overlay geomagnetic latitude lines.  Requires the ``geomag`` package
         (``pip install geomag``).  See *geomag_kw* for styling options.
@@ -777,21 +861,11 @@ def plot_tec_map(tecmap,
     except Exception:
         title = 'VTEC map'
 
-    # Derive extent from DataArray coords if possible
-    try:
-        lons = tecmap.longitude.values
-        lats = tecmap.latitude.values
-        dlon = abs(lons[1] - lons[0]) / 2
-        dlat = abs(lats[1] - lats[0]) / 2
-        extent = (lons[0] - dlon, lons[-1] + dlon,
-                  min(lats[-1], lats[0]) - dlat,
-                  max(lats[-1], lats[0]) + dlat)
-    except Exception:
-        extent = (-182.5, 182.5, -90, 90)
+    extent, origin = _map_extent(tecmap)
 
     fig, ax = _base_map_fig(
-        tecmap, cmap='viridis', vmin=0, vmax=100,
-        title=title, cbar_label=_CBAR_LABEL, extent=extent,
+        tecmap, cmap=cmap, vmin=vmin, vmax=vmax,
+        title=title, cbar_label=_CBAR_LABEL, extent=extent, origin=origin,
     )
 
     if add_geomagnetic_lines:
@@ -811,6 +885,9 @@ def plot_tec_map(tecmap,
 
 
 def plot_rms_map(rmsmap,
+                 vmin=0,
+                 vmax=10,
+                 cmap='plasma',
                  add_geomagnetic_lines=False,
                  geomag_kw=None,
                  add_terminator=False,
@@ -823,6 +900,10 @@ def plot_rms_map(rmsmap,
     ----------
     rmsmap : xr.DataArray or np.ndarray
         2-D RMS map, shape (n_lat, n_lon).
+    vmin, vmax : float or None
+        Colour-scale limits in TECU (default 0–10).
+    cmap : str
+        Matplotlib colormap name (default ``'plasma'``).
     add_geomagnetic_lines : bool
         Overlay geomagnetic latitude lines (requires ``geomag`` package).
     geomag_kw : dict or None
@@ -843,20 +924,11 @@ def plot_rms_map(rmsmap,
     except Exception:
         title = 'TEC RMS map'
 
-    try:
-        lons = rmsmap.longitude.values
-        lats = rmsmap.latitude.values
-        dlon = abs(lons[1] - lons[0]) / 2
-        dlat = abs(lats[1] - lats[0]) / 2
-        extent = (lons[0] - dlon, lons[-1] + dlon,
-                  min(lats[-1], lats[0]) - dlat,
-                  max(lats[-1], lats[0]) + dlat)
-    except Exception:
-        extent = (-182.5, 182.5, -90, 90)
+    extent, origin = _map_extent(rmsmap)
 
     fig, ax = _base_map_fig(
-        rmsmap, cmap='plasma', vmin=0, vmax=10,
-        title=title, cbar_label=_CBAR_LABEL, extent=extent,
+        rmsmap, cmap=cmap, vmin=vmin, vmax=vmax,
+        title=title, cbar_label=_CBAR_LABEL, extent=extent, origin=origin,
     )
 
     if add_geomagnetic_lines:

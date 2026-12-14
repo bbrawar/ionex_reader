@@ -1,8 +1,8 @@
 # ionex_reader
 
-[![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.3.0-green.svg)](https://github.com/bbrawar/ionex_reader)
+[![Version](https://img.shields.io/badge/version-0.3.1-green.svg)](https://github.com/bbrawar/ionex_reader)
 
 A Python package to **read, process, and visualise IONEX ionospheric TEC maps** as [`xarray`](https://docs.xarray.dev/) Datasets.
 
@@ -17,15 +17,22 @@ A Python package to **read, process, and visualise IONEX ionospheric TEC maps** 
 ## Installation
 
 ```bash
-git clone https://github.com/bbrawar/ionex_reader.git
-cd ionex_reader
-pip install .
+pip install ionex_reader
 ```
 
 To also install the optional `geomag` dependency (needed only for geomagnetic latitude overlays):
 
 ```bash
-pip install ".[geomag]"
+pip install "ionex_reader[geomag]"
+```
+
+To install the development version from GitHub:
+
+```bash
+git clone https://github.com/bbrawar/ionex_reader.git
+cd ionex_reader
+pip install -e ".[dev]"
+pytest
 ```
 
 ---
@@ -108,6 +115,8 @@ Plot a Vertical TEC map on a global Cartopy projection.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `tecmap` | `xr.DataArray` or `np.ndarray` | — | 2-D TEC map |
+| `vmin`, `vmax` | `float` or `None` | `0`, `100` | Colour-scale limits in TECU (`vmax=None` scales to the data) |
+| `cmap` | `str` | `'viridis'` | Matplotlib colormap |
 | `add_terminator` | `bool` | `False` | Overlay day/night terminator |
 | `terminator_dt` | `datetime` or `None` | `None` | Override epoch for terminator (required for plain numpy arrays) |
 | `terminator_kw` | `dict` or `None` | `None` | Styling options for the terminator |
@@ -201,7 +210,7 @@ fig, ax = plot_tec_map(
 
 ### `plot_rms_map(rmsmap, ...)`
 
-Plot a TEC RMS map. Accepts the same `add_terminator`, `terminator_dt`, `terminator_kw`, `add_geomagnetic_lines`, and `geomag_kw` parameters as `plot_tec_map`.
+Plot a TEC RMS map (default colour scale 0–10 TECU, `'plasma'`). Accepts the same `vmin`, `vmax`, `cmap`, `add_terminator`, `terminator_dt`, `terminator_kw`, `add_geomagnetic_lines`, and `geomag_kw` parameters as `plot_tec_map`.
 
 Returns `(fig, ax)`.
 
@@ -261,8 +270,10 @@ print(tec_array.shape, epoch)
 
 | Package | Minimum version | Required |
 |---------|----------------|----------|
-| `numpy` | 1.21 | ✅ |
+| Python | 3.10 | ✅ |
+| `numpy` | 1.21 (numpy 2 supported) | ✅ |
 | `xarray` | 0.19 | ✅ |
+| `pandas` | any | ✅ |
 | `matplotlib` | 3.4 | ✅ |
 | `cartopy` | 0.20 | ✅ |
 | `geomag` | any | Optional (geomagnetic latitude lines only) |
@@ -283,6 +294,17 @@ Common file naming: `igsGDDD0.YYi` where `DDD` is the day of year and `YY` is th
 
 ## Changelog
 
+### v0.3.1
+- **Fix** — the `EXPONENT` record (header default and per-map override) is now applied; values were always scaled by 0.1 before
+- **Fix** — the IONEX "no value" marker `9999` becomes `NaN` instead of 999.9 TECU
+- **Fix** — a malformed map no longer shifts TEC values onto the wrong epoch; RMS maps are matched to TEC maps by epoch
+- **Fix** — `get_grid()` no longer crashes when the `HGT1 / HGT2 / DHGT` record is missing
+- **Fix** — `run_by` metadata read from fixed columns (agency names with spaces work)
+- **Fix** — map plots handle ascending latitude grids and accept `vmin` / `vmax` / `cmap`
+- **Fix** — `pyproject.toml` was invalid (`python -m build` failed); packaging moved fully to `pyproject.toml`, `numpy<2` pin removed
+- **Feature** — `get_exponent()` public helper
+- **Tests** — real test suite with synthetic IONEX files; CI runs tests and a build check on Python 3.10–3.13
+
 ### v0.3.0
 - **Fix** — lat/lon grid parsed from file header (`LAT1/LAT2/DLAT`, `LON1/LON2/DLON`) instead of hardcoded; fixes wrong coordinate axes for non-JPL products
 - **Fix** — files with no RMS maps no longer crash; returns NaN-filled array with warning
@@ -302,6 +324,29 @@ Common file naming: `igsGDDD0.YYi` where `DDD` is the day of year and `YY` is th
 
 ### v0.1.0
 - Initial release
+
+---
+
+## Releasing to PyPI
+
+Releases are published by `.github/workflows/publish.yml` using PyPI
+[Trusted Publishing](https://docs.pypi.org/trusted-publishers/), so no API
+token is stored in the repository.
+
+One-time setup:
+
+1. Create accounts on [TestPyPI](https://test.pypi.org/account/register/) and [PyPI](https://pypi.org/account/register/) (enable 2FA).
+2. On each site, go to *Your projects → Publishing → Add a new pending publisher* and enter:
+   owner `bbrawar`, repository `ionex_reader`, workflow `publish.yml`,
+   environment `testpypi` (on TestPyPI) or `pypi` (on PyPI).
+3. In the GitHub repo, create environments `testpypi` and `pypi` under *Settings → Environments*.
+
+Each release:
+
+1. Bump `__version__` in `ionex_reader/ionex.py` and add a changelog entry.
+2. *Actions → Publish to PyPI → Run workflow* with target `testpypi`, then check
+   `pip install -i https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ ionex_reader`.
+3. Create a GitHub Release (tag `vX.Y.Z`); publishing it uploads to PyPI.
 
 ---
 

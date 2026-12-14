@@ -1,4 +1,5 @@
-numpy
-matplotlib
-xarray
-cartopy
+numpy>=1.21
+xarray>=0.19
+pandas
+matplotlib>=3.4
+cartopy>=0.20

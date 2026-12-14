@@ -1,47 +1,122 @@
-# import unittest
-# from ionex_reader.ionex import get_tecmaps, create_xarray
-
-# class TestIonexReader(unittest.TestCase):
-
-#     def test_create_xarray(self):
-#         tecmaps = [np.random.rand(180, 360) for _ in range(5)]
-#         epochs = [datetime(2020, 1, 1) for _ in range(5)]
-#         ds = create_xarray(tecmaps, epochs)
-#         self.assertEqual(ds.dims['time'], 5)
-#         self.assertEqual(ds.dims['latitude'], 180)
-#         self.assertEqual(ds.dims['longitude'], 360)
-
-# if __name__ == '__main__':
-#     unittest.main()
-
-import unittest
-import numpy as np
+import warnings
 from datetime import datetime
-from ionex_reader.ionex import create_xarray
 
-class TestIonexReader(unittest.TestCase):
+import numpy as np
+import pytest
 
-    def test_create_xarray(self):
-        # Create mock data for tecmaps
-        tecmaps = [np.random.rand(180, 360) for _ in range(5)]
-        epochs = [datetime(2020, 1, 1, hour=i) for i in range(5)]  # Create 5 hourly epochs
+import ionex_reader
+from ionex_reader import (
+    get_epoch, get_exponent, get_grid, get_metadata, parse_map, read_ionex,
+)
+from conftest import LATS, LONS, make_ionex
 
-        # Call create_xarray to test
-        ds = create_xarray(tecmaps, None, epochs)  # Provide None for rmsmaps if testing only tecmaps
 
-        # Assert dataset dimensions
-        self.assertEqual(ds.dims['time'], 5, "Time dimension should have 5 values")
-        self.assertEqual(ds.dims['latitude'], 180, "Latitude dimension should have 180 values")
-        self.assertEqual(ds.dims['longitude'], 360, "Longitude dimension should have 360 values")
+def test_version_exposed():
+    assert isinstance(ionex_reader.__version__, str)
 
-        # Assert dataset contains expected variables
-        self.assertIn('tec', ds.data_vars, "Dataset should contain 'tec' variable")
 
-        # Assert latitude and longitude values are as expected
-        np.testing.assert_almost_equal(ds['latitude'].values[0], 87.5, decimal=1)
-        np.testing.assert_almost_equal(ds['latitude'].values[-1], -87.5, decimal=1)
-        np.testing.assert_almost_equal(ds['longitude'].values[0], -180.0, decimal=1)
-        np.testing.assert_almost_equal(ds['longitude'].values[-1], 180.0, decimal=1)
+def test_read_basic(ionex_file):
+    ds = read_ionex(ionex_file())
+    assert dict(ds.sizes) == {'time': 3, 'latitude': LATS.size, 'longitude': LONS.size}
+    np.testing.assert_allclose(ds.latitude, LATS)
+    np.testing.assert_allclose(ds.longitude, LONS)
+    # raw 100 at (0,0) of first map, exponent -1 -> 10.0 TECU
+    assert ds.tec.values[0, 0, 0] == pytest.approx(10.0)
+    assert ds.rms.values[0, 0, 0] == pytest.approx(1.0)
+    assert ds.tec.attrs['units'] == 'TECU'
 
-if __name__ == '__main__':
-    unittest.main()
+
+def test_epoch_24h_rolls_to_next_day(ionex_file):
+    ds = read_ionex(ionex_file())
+    assert ds.time.values[-1] == np.datetime64('2024-01-02T00:00:00')
+
+
+def test_header_exponent_is_used(ionex_file):
+    ds = read_ionex(ionex_file(header_exponent=-2))
+    assert ds.tec.values[0, 0, 0] == pytest.approx(1.0)
+
+
+def test_per_map_exponent_overrides_header(ionex_file):
+    ds = read_ionex(ionex_file(header_exponent=-1, map_exponent=0))
+    assert ds.tec.values[0, 0, 0] == pytest.approx(100.0)
+
+
+def test_missing_value_becomes_nan(ionex_file):
+    ds = read_ionex(ionex_file(missing=(1, 2)))
+    assert np.isnan(ds.tec.values[:, 1, 2]).all()
+    assert not np.isnan(ds.tec.values[:, 0, 0]).any()
+
+
+def test_malformed_block_keeps_epochs_aligned(ionex_file):
+    with pytest.warns(UserWarning, match='Skipping malformed TEC block'):
+        ds = read_ionex(ionex_file(bad_epoch_in_map=1))
+    assert ds.sizes['time'] == 2
+    # 3rd map (raw 120 -> 12.0) must stay on its own epoch, with its own RMS
+    assert ds.time.values[1] == np.datetime64('2024-01-02T00:00:00')
+    assert ds.tec.values[1, 0, 0] == pytest.approx(12.0)
+    assert ds.rms.values[1, 0, 0] == pytest.approx(3.0)
+
+
+def test_no_rms_maps(ionex_file):
+    with pytest.warns(UserWarning, match='no RMS maps'):
+        ds = read_ionex(ionex_file(rms=False))
+    assert np.isnan(ds.rms.values).all()
+
+
+def test_metadata(ionex_file):
+    ds = read_ionex(ionex_file(), read_metadata=True)
+    assert ds.attrs['ionex_version'] == '1.0'
+    assert ds.attrs['run_by'] == 'TESTAGENCY'
+
+
+def test_get_grid_without_hgt_record():
+    header = make_ionex(include_hgt=False)
+    lats, lons, heights = get_grid(header.split('END OF HEADER')[0])
+    np.testing.assert_allclose(lats, LATS)
+    assert np.isnan(heights).all()
+
+
+def test_get_grid_requires_lat_record():
+    with pytest.raises(ValueError):
+        get_grid('nothing here')
+
+
+def test_low_level_parsers():
+    block = make_ionex().split('START OF TEC MAP')[1]
+    assert get_epoch(block) == datetime(2024, 1, 1)
+    arr = parse_map(block)
+    assert arr.shape == (LATS.size, LONS.size)
+    assert get_exponent('    -3' + ' ' * 54 + 'EXPONENT\n') == -3
+    assert get_exponent('no record') == -1
+
+
+def test_get_metadata_handles_spaces_in_agency():
+    line = f"{'PGM':<20}{'NASA JPL':<20}{'01-JAN-24':<20}PGM / RUN BY / DATE\n"
+    assert get_metadata(line)['run_by'] == 'NASA JPL'
+
+
+def test_no_tec_maps_raises(tmp_path):
+    p = tmp_path / 'empty.24i'
+    text = make_ionex()
+    p.write_text(text[:text.index('END OF HEADER')] + 'END OF HEADER\n')
+    with pytest.raises(ValueError):
+        read_ionex(p)
+
+
+def test_plots_return_fig_ax(ionex_file):
+    matplotlib = pytest.importorskip('matplotlib')
+    matplotlib.use('Agg')
+    from ionex_reader import plot_rms_map, plot_tec_map, plot_time_series
+    import matplotlib.pyplot as plt
+
+    ds = read_ionex(ionex_file())
+    fig, ax = plot_tec_map(ds.tec.isel(time=0), add_terminator=True, vmax=None)
+    assert ax.images[0].origin == 'upper'
+    fig, ax = plot_rms_map(ds.rms.isel(time=0))
+    # ascending latitudes must flip the image origin
+    fig, ax = plot_tec_map(ds.tec.isel(time=0).sortby('latitude'))
+    assert ax.images[0].origin == 'lower'
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        fig, ax = plot_time_series(ds, lat=1.0, lon=1.0)
+    plt.close('all')
