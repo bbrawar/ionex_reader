@@ -1,16 +1,50 @@
 # ionex_reader
 
+[![PyPI](https://img.shields.io/pypi/v/ionex_reader.svg)](https://pypi.org/project/ionex_reader/)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
+[![Tests](https://github.com/bbrawar/ionex_reader/actions/workflows/python-package.yml/badge.svg)](https://github.com/bbrawar/ionex_reader/actions/workflows/python-package.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.3.1-green.svg)](https://github.com/bbrawar/ionex_reader)
 
-A Python package to **read, process, and visualise IONEX ionospheric TEC maps** as [`xarray`](https://docs.xarray.dev/) Datasets.
+**Read, process and visualise IONEX ionospheric Total Electron Content (TEC) maps as [xarray](https://docs.xarray.dev/) Datasets.**
 
-- Parses TEC and RMS maps from any IONEX-compliant file (JPL, CODE, ESA, CAS, …)  
-- Grid coordinates read directly from the file header — never hardcoded  
-- Optional overlays: day/night terminator and geomagnetic latitude lines  
-- All plots return `(fig, ax)` for downstream customisation  
-- `geomag` dependency is **optional** and imported lazily  
+IONEX (IONosphere map EXchange format) is the standard format in which IGS analysis centres (CODE, JPL, ESA, UPC, CAS, WHU, the IGS combined product, …) distribute global maps of vertical TEC. `ionex_reader` turns one of these text files into a labelled `xarray.Dataset` in a single call, and gives you publication-ready maps and time-series plots on top.
+
+```python
+from ionex_reader import read_ionex, plot_tec_map
+
+ds = read_ionex("igsg0010.24i")
+plot_tec_map(ds.tec.isel(time=6), add_terminator=True)
+```
+
+---
+
+## Contents
+
+- [Features](#features)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [The returned Dataset](#the-returned-dataset)
+- [Plotting](#plotting)
+- [API reference](#api-reference)
+- [Getting IONEX files](#getting-ionex-files)
+- [Development](#development)
+- [Releasing to PyPI](#releasing-to-pypi)
+- [Changelog](#changelog)
+- [Citing, author and license](#citing-author-and-license)
+
+---
+
+## Features
+
+- **One-call reader** — `read_ionex()` returns TEC and RMS maps as an `xr.Dataset` with `time`, `latitude` and `longitude` coordinates.
+- **Spec-aware parsing** — the lat/lon grid is read from the file header (`LAT1 / LAT2 / DLAT`, `LON1 / LON2 / DLON`), the `EXPONENT` scaling record is honoured (header default and per-map override), and the `9999` "no value" marker becomes `NaN`.
+- **Works with any analysis centre** — 5° × 2.5° JPL/IGS grids, 2.5° CODE/ESA grids, and anything else that follows the format.
+- **Robust to imperfect files** — malformed map blocks are skipped with a warning without shifting the remaining maps onto the wrong epochs; RMS maps are matched to TEC maps by epoch; files without RMS maps get an all-`NaN` `rms` variable.
+- **Plots that return `(fig, ax)`** — global VTEC / RMS maps on Cartopy, with optional
+  - day/night **solar terminator** and night shading (pure numpy, no extra dependency),
+  - **geomagnetic latitude** lines with the magnetic equator and ±30° (EIA) highlighted (optional `geomag` package).
+- **Time series** of TEC or RMS at any location (snapped to the nearest grid point).
+- **Low-level parsers** exposed for custom pipelines.
 
 ---
 
@@ -20,304 +54,248 @@ A Python package to **read, process, and visualise IONEX ionospheric TEC maps** 
 pip install ionex_reader
 ```
 
-To also install the optional `geomag` dependency (needed only for geomagnetic latitude overlays):
+With the optional geomagnetic-latitude overlay:
 
 ```bash
 pip install "ionex_reader[geomag]"
 ```
 
-To install the development version from GitHub:
+Requirements: Python ≥ 3.10, `numpy` (1.21+ or 2.x), `xarray`, `pandas`, `matplotlib`, `cartopy`.
+Cartopy ships binary wheels for all major platforms; if `pip` has to build it from source, install it first with `conda install -c conda-forge cartopy`.
+
+Development version:
 
 ```bash
 git clone https://github.com/bbrawar/ionex_reader.git
 cd ionex_reader
 pip install -e ".[dev]"
-pytest
 ```
 
 ---
 
-## Quick Start
+## Quick start
 
 ```python
-from ionex_reader import read_ionex, plot_tec_map, plot_rms_map, plot_time_series
 import matplotlib.pyplot as plt
+from ionex_reader import read_ionex, plot_tec_map, plot_rms_map, plot_time_series
 
-# Read file — fast by default (metadata parsing skipped)
-ds = read_ionex('igsg0010.24i')
-
+# 1. Read a (decompressed) IONEX file
+ds = read_ionex("igsg0010.24i", read_metadata=True)
 print(ds)
-# Dimensions:  time: 13, latitude: 71, longitude: 73
-# Coordinates: time, latitude, longitude
-# Variables:   tec, rms
+# <xarray.Dataset>
+# Dimensions:    (time: 13, latitude: 71, longitude: 73)
+# Coordinates:
+#   * time       (time) datetime64[ns] 2024-01-01 ... 2024-01-02
+#   * latitude   (latitude) float64 87.5 85.0 82.5 ... -82.5 -85.0 -87.5
+#   * longitude  (longitude) float64 -180.0 -175.0 ... 175.0 180.0
+# Data variables:
+#     tec        (time, latitude, longitude) float64 ...
+#     rms        (time, latitude, longitude) float64 ...
 
-# Plot the TEC map at the 7th epoch
-fig, ax = plot_tec_map(ds['tec'].isel(time=6))
+# 2. Use normal xarray operations
+daily_mean = ds.tec.mean("time")
+noon_tec   = ds.tec.sel(time="2024-01-01T12:00")
+india      = ds.tec.sel(latitude=slice(40, 5), longitude=slice(65, 100))
+point      = ds.tec.sel(latitude=22.5, longitude=75, method="nearest")
+
+# 3. Plot
+plot_tec_map(ds.tec.isel(time=6), add_terminator=True)
+plot_rms_map(ds.rms.isel(time=6))
+plot_time_series(ds, lat=22.5, lon=75.5)
 plt.show()
+
+# 4. Save for later
+ds.to_netcdf("igsg0010_2024.nc")
 ```
+
+> **Note:** latitudes are stored north → south, as in the file. When slicing with `sel`, give the latitude bounds high-to-low (`slice(40, 5)`), or call `ds.sortby("latitude")` first.
 
 ---
 
-## API Reference
+## The returned Dataset
 
-### `read_ionex(filename, read_metadata=False)`
+| Name | Kind | Dims | Units | Description |
+|------|------|------|-------|-------------|
+| `tec` | variable | `(time, latitude, longitude)` | TECU | Vertical Total Electron Content |
+| `rms` | variable | `(time, latitude, longitude)` | TECU | RMS error of VTEC (all-`NaN` if the file has no RMS maps) |
+| `time` | coordinate | `(time,)` | UTC | Map epochs (`24:00:00` is converted to 00:00 the next day) |
+| `latitude` | coordinate | `(latitude,)` | degrees | From `LAT1 / LAT2 / DLAT` |
+| `longitude` | coordinate | `(longitude,)` | degrees | From `LON1 / LON2 / DLON` |
 
-Read an IONEX file and return an `xr.Dataset` containing:
+1 TECU = 10¹⁶ electrons m⁻². Missing grid points are `NaN`.
 
-| Variable | Dims | Units | Description |
-|----------|------|-------|-------------|
-| `tec` | (time, latitude, longitude) | TECU | Vertical Total Electron Content |
-| `rms` | (time, latitude, longitude) | TECU | RMS of Vertical TEC |
-
-**Parameters**
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `filename` | `str` | — | Path to the IONEX file |
-| `read_metadata` | `bool` | `False` | Attach `ionex_version` and `run_by` as Dataset attributes |
-
-> Files without RMS maps (common in older IGS products) return an all-NaN `rms` variable with a `UserWarning`.
-
-```python
-# Default — fast read, no metadata
-ds = read_ionex('igsg0010.24i')
-
-# With metadata attached to ds.attrs
-ds = read_ionex('igsg0010.24i', read_metadata=True)
-print(ds.attrs)
-# {'ionex_version': '1.1', 'run_by': 'JPL', 'ionex_reader_version': '0.3.0'}
-```
+Attributes: `ionex_reader_version` always; `ionex_version` and `run_by` (producing agency) when `read_metadata=True`.
 
 ---
 
-### `get_grid(header)`
+## Plotting
 
-Parse the lat/lon/height grid from an IONEX header string.
-
-```python
-from ionex_reader import get_grid
-
-with open('igsg0010.24i') as f:
-    header = f.read().split('END OF HEADER')[0]
-
-lats, lons, heights = get_grid(header)
-print(f'Lat:  {lats[0]}° → {lats[-1]}°   step {abs(lats[1]-lats[0])}°')
-print(f'Lon:  {lons[0]}° → {lons[-1]}°   step {abs(lons[1]-lons[0])}°')
-print(f'Shell height: {heights[0]} km')
-```
-
----
-
-### `plot_tec_map(tecmap, ...)`
-
-Plot a Vertical TEC map on a global Cartopy projection.
-
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `tecmap` | `xr.DataArray` or `np.ndarray` | — | 2-D TEC map |
-| `vmin`, `vmax` | `float` or `None` | `0`, `100` | Colour-scale limits in TECU (`vmax=None` scales to the data) |
-| `cmap` | `str` | `'viridis'` | Matplotlib colormap |
-| `add_terminator` | `bool` | `False` | Overlay day/night terminator |
-| `terminator_dt` | `datetime` or `None` | `None` | Override epoch for terminator (required for plain numpy arrays) |
-| `terminator_kw` | `dict` or `None` | `None` | Styling options for the terminator |
-| `add_geomagnetic_lines` | `bool` | `False` | Overlay geomagnetic latitude lines (requires `geomag`) |
-| `geomag_kw` | `dict` or `None` | `None` | Styling options for geomagnetic lines |
-
-Returns `(fig, ax)`.
+All plot functions return `(fig, ax)` so you can add titles, save, or draw more on top.
 
 ```python
-# Basic
-fig, ax = plot_tec_map(ds['tec'].isel(time=6))
+# Basic map; let the colour scale follow the data (useful at solar maximum)
+fig, ax = plot_tec_map(ds.tec.isel(time=6), vmax=None, cmap="turbo")
+fig.savefig("tec.png", dpi=200)
 
-# With day/night terminator (epoch auto-read from DataArray)
-fig, ax = plot_tec_map(ds['tec'].isel(time=6), add_terminator=True)
+# Day/night terminator (epoch taken from the DataArray)
+plot_tec_map(ds.tec.isel(time=6), add_terminator=True,
+             terminator_kw=dict(night_alpha=0.35, line_color="yellow"))
 
-# Custom terminator styling
-fig, ax = plot_tec_map(
-    ds['tec'].isel(time=6),
-    add_terminator=True,
-    terminator_kw=dict(night_alpha=0.35, line_color='yellow', line_width=2),
-)
+# Geomagnetic latitude lines (pip install "ionex_reader[geomag]")
+plot_tec_map(ds.tec.isel(time=6), add_geomagnetic_lines=True,
+             geomag_kw=dict(step_deg=10, line_color="tomato"))
 
-# Terminator only (no night shading)
-fig, ax = plot_tec_map(
-    ds['tec'].isel(time=6),
-    add_terminator=True,
-    terminator_kw=dict(show_night_shade=False, line_color='red'),
-)
-
-# With geomagnetic latitude lines
-fig, ax = plot_tec_map(
-    ds['tec'].isel(time=6),
-    add_geomagnetic_lines=True,
-)
-
-# Custom geomagnetic line styling
-fig, ax = plot_tec_map(
-    ds['tec'].isel(time=6),
-    add_geomagnetic_lines=True,
-    geomag_kw=dict(
-        step_deg=10,
-        highlight_lats=(-30, 0, 30),   # magnetic equator + EIA boundaries
-        label_lats=(-60, -30, 0, 30, 60),
-        line_color='tomato',
-        line_width=0.9,
-        highlight_width=2.0,
-    ),
-)
-
-# All overlays combined
-fig, ax = plot_tec_map(
-    ds['tec'].isel(time=6),
-    add_terminator=True,
-    terminator_kw=dict(night_alpha=0.30, line_color='white'),
-    add_geomagnetic_lines=True,
-    geomag_kw=dict(step_deg=10, line_color='red'),
-)
-
-# Plain numpy array — must supply epoch manually
+# A plain numpy array works too; supply the epoch for the terminator
 from datetime import datetime
-fig, ax = plot_tec_map(
-    ds['tec'].isel(time=0).values,
-    add_terminator=True,
-    terminator_dt=datetime(2024, 1, 1, 12, 0, 0),
-)
+plot_tec_map(ds.tec.isel(time=0).values, add_terminator=True,
+             terminator_dt=datetime(2024, 1, 1, 0, 0))
 ```
 
-**Terminator keyword options**
+**`terminator_kw` options**
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `line_color` | `'white'` | Terminator line colour |
 | `line_width` | `1.5` | Terminator line width |
-| `night_color` | `'navy'` | Night hemisphere fill colour |
-| `night_alpha` | `0.25` | Night hemisphere opacity (0–1) |
+| `night_color` | `'navy'` | Night-side fill colour |
+| `night_alpha` | `0.25` | Night-side opacity (0–1) |
 | `show_night_shade` | `True` | Shade the night hemisphere |
 
-**Geomagnetic line keyword options**
+**`geomag_kw` options**
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `step_deg` | `10` | Spacing between lines in magnetic degrees |
-| `highlight_lats` | `(-30, 0, 30)` | Latitudes drawn thicker / solid |
-| `label_lats` | `(-60, -30, 0, 30, 60)` | Latitudes annotated with text labels |
-| `line_color` | `'red'` | Colour of all geomagnetic lines |
+| `step_deg` | `10` | Spacing between lines (magnetic degrees) |
+| `highlight_lats` | `(-30, 0, 30)` | Lines drawn thicker and solid |
+| `label_lats` | `(-60, -30, 0, 30, 60)` | Lines annotated with a label |
+| `line_color` | `'red'` | Colour of all lines |
 | `line_alpha` | `0.65` | Opacity of regular lines |
 | `line_width` | `0.8` | Width of regular lines |
 | `highlight_width` | `1.6` | Width of highlighted lines |
 
 ---
 
-### `plot_rms_map(rmsmap, ...)`
+## API reference
 
-Plot a TEC RMS map (default colour scale 0–10 TECU, `'plasma'`). Accepts the same `vmin`, `vmax`, `cmap`, `add_terminator`, `terminator_dt`, `terminator_kw`, `add_geomagnetic_lines`, and `geomag_kw` parameters as `plot_tec_map`.
+### Reading
 
-Returns `(fig, ax)`.
+#### `read_ionex(filename, read_metadata=False) -> xr.Dataset`
+
+Read an uncompressed IONEX file. `filename` may be a `str` or `pathlib.Path`.
+`read_metadata=True` adds `ionex_version` and `run_by` to `ds.attrs`.
+Raises `ValueError` if the file has no valid TEC maps or no grid records. Malformed map blocks and missing RMS maps produce a `UserWarning`.
+
+### Plotting
+
+#### `plot_tec_map(tecmap, vmin=0, vmax=100, cmap='viridis', add_geomagnetic_lines=False, geomag_kw=None, add_terminator=False, terminator_dt=None, terminator_kw=None) -> (fig, ax)`
+
+Global VTEC map on a Cartopy PlateCarree axes. `tecmap` is a 2-D `xr.DataArray` (recommended; grid and epoch are inferred) or a numpy array (assumed global, north → south).
+
+#### `plot_rms_map(rmsmap, vmin=0, vmax=10, cmap='plasma', ...) -> (fig, ax)`
+
+Same options as `plot_tec_map`, for RMS maps.
+
+#### `plot_time_series(ds, lat, lon, variable='tec') -> (fig, ax)`
+
+TEC (or `'rms'`) versus time at the grid point nearest to `(lat, lon)`; warns when the point is snapped.
+
+### Header and low-level helpers
+
+| Function | Returns | Description |
+|----------|---------|-------------|
+| `get_grid(header)` | `(lats, lons, heights)` | Grid arrays from the header text |
+| `get_metadata(header)` | `dict` | `ionex_version`, `run_by` |
+| `get_exponent(text, default=-1)` | `int` | First `EXPONENT` record in a header or map block |
+| `get_epoch(block)` | `datetime` | `EPOCH OF CURRENT MAP` of one map block |
+| `parse_map(block, exponent=None)` | `np.ndarray` | One TEC map block → `(n_lat, n_lon)` in TECU |
+| `parse_rms_map(block, exponent=None)` | `np.ndarray` | One RMS map block → `(n_lat, n_lon)` in TECU |
 
 ```python
-fig, ax = plot_rms_map(ds['rms'].isel(time=0))
+from ionex_reader import get_grid, get_exponent, get_epoch, parse_map
 
-# With terminator
-fig, ax = plot_rms_map(ds['rms'].isel(time=0), add_terminator=True)
+text   = open("igsg0010.24i").read()
+header = text.split("END OF HEADER")[0]
+lats, lons, heights = get_grid(header)
+
+block = text.split("START OF TEC MAP")[1]          # first map
+tec   = parse_map(block, get_exponent(header))      # (n_lat, n_lon), TECU
+print(get_epoch(block), tec.shape)
 ```
 
 ---
 
-### `plot_time_series(ds, lat, lon, variable='tec')`
+## Getting IONEX files
 
-Plot the time series of TEC or RMS at the nearest grid point to `(lat, lon)`.
+Daily global maps are published by the IGS and its analysis centres, for example:
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `ds` | `xr.Dataset` | — | Dataset from `read_ionex()` |
-| `lat` | `float` | — | Target latitude (°). Snapped to nearest grid point. |
-| `lon` | `float` | — | Target longitude (°). Snapped to nearest grid point. |
-| `variable` | `str` | `'tec'` | `'tec'` or `'rms'` |
-
-Returns `(fig, ax)`.
-
-```python
-# TEC time series at IIT Indore
-fig, ax = plot_time_series(ds, lat=22.5, lon=75.5, variable='tec')
-
-# RMS time series
-fig, ax = plot_time_series(ds, lat=22.5, lon=75.5, variable='rms')
-
-plt.show()
-```
-
----
-
-### Low-level parsers
-
-Useful when building custom ingestion pipelines.
-
-```python
-from ionex_reader import parse_map, parse_rms_map, get_epoch
-
-with open('igsg0010.24i') as f:
-    content = f.read()
-
-tec_block = content.split('START OF TEC MAP')[1]   # first map
-tec_array = parse_map(tec_block)                    # shape: (n_lat, n_lon)
-epoch     = get_epoch(tec_block)                    # datetime object
-print(tec_array.shape, epoch)
-```
-
----
-
-## Requirements
-
-| Package | Minimum version | Required |
-|---------|----------------|----------|
-| Python | 3.10 | ✅ |
-| `numpy` | 1.21 (numpy 2 supported) | ✅ |
-| `xarray` | 0.19 | ✅ |
-| `pandas` | any | ✅ |
-| `matplotlib` | 3.4 | ✅ |
-| `cartopy` | 0.20 | ✅ |
-| `geomag` | any | Optional (geomagnetic latitude lines only) |
-
----
-
-## Notes on IONEX files
-
-IONEX files are distributed by IGS analysis centres and can be downloaded from:
-
-- [CDDIS (NASA)](https://cddis.nasa.gov/archive/gnss/products/ionex/)
-- [BKG (Germany)](https://igs.bkg.bund.de/root_ftp/IGS/products/ionosphere/)
+- [NASA CDDIS](https://cddis.nasa.gov/archive/gnss/products/ionex/) (free Earthdata login required)
+- [BKG](https://igs.bkg.bund.de/root_ftp/IGS/products/ionosphere/)
 - [JPL](https://sideshow.jpl.nasa.gov/pub/iono_daily/IONEX_rapid/)
 
-Common file naming: `igsGDDD0.YYi` where `DDD` is the day of year and `YY` is the two-digit year.
+Names follow the legacy pattern `cccgDDD0.YYi` (`ccc` = centre, `DDD` = day of year, `YY` = year), e.g. `igsg0010.24i`, or the long form `IGS0OPSFIN_20240010000_01D_02H_GIM.INX`. Files are distributed compressed (`.Z` or `.gz`); decompress them before reading:
+
+```bash
+gunzip IGS0OPSFIN_20240010000_01D_02H_GIM.INX.gz
+uncompress igsg0010.24i.Z        # or: gzip -d igsg0010.24i.Z
+```
+
+---
+
+## Development
+
+```bash
+pip install -e ".[dev]"
+pytest                      # tests use small synthetic IONEX files, no downloads
+python -m build             # build sdist + wheel into dist/
+twine check --strict dist/*
+```
+
+CI (`.github/workflows/python-package.yml`) runs the tests on Python 3.10–3.13 and checks that the package builds.
+
+Bug reports and pull requests are welcome at [github.com/bbrawar/ionex_reader/issues](https://github.com/bbrawar/ionex_reader/issues). If a file fails to parse, please attach it (or say where it can be downloaded).
+
+---
+
+## Releasing to PyPI
+
+Releases are uploaded by `.github/workflows/publish.yml` using PyPI [Trusted Publishing](https://docs.pypi.org/trusted-publishers/), so no API token is stored anywhere.
+
+**One-time setup**
+
+1. Create accounts on [TestPyPI](https://test.pypi.org/account/register/) and [PyPI](https://pypi.org/account/register/) and enable 2FA.
+2. On each site open *Your account → Publishing → Add a new pending publisher* and enter: owner `bbrawar`, repository `ionex_reader`, workflow `publish.yml`, environment `testpypi` (on TestPyPI) or `pypi` (on PyPI).
+3. In this repository create the environments `testpypi` and `pypi` under *Settings → Environments*.
+
+**Each release**
+
+1. Bump `__version__` in `ionex_reader/ionex.py` and add a changelog entry below.
+2. *Actions → Publish to PyPI → Run workflow* with target `testpypi`, then test the upload:
+   ```bash
+   pip install -i https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ ionex_reader
+   ```
+3. Create a GitHub Release with tag `vX.Y.Z`. Publishing the release uploads to PyPI.
 
 ---
 
 ## Changelog
 
 ### v0.3.1
-- **Fix** — the `EXPONENT` record (header default and per-map override) is now applied; values were always scaled by 0.1 before
-- **Fix** — the IONEX "no value" marker `9999` becomes `NaN` instead of 999.9 TECU
-- **Fix** — a malformed map no longer shifts TEC values onto the wrong epoch; RMS maps are matched to TEC maps by epoch
-- **Fix** — `get_grid()` no longer crashes when the `HGT1 / HGT2 / DHGT` record is missing
-- **Fix** — `run_by` metadata read from fixed columns (agency names with spaces work)
-- **Fix** — map plots handle ascending latitude grids and accept `vmin` / `vmax` / `cmap`
-- **Fix** — `pyproject.toml` was invalid (`python -m build` failed); packaging moved fully to `pyproject.toml`, `numpy<2` pin removed
+- **Fix** — the `EXPONENT` record (header default and per-map override) is applied; values were always scaled by 0.1 before
+- **Fix** — the `9999` "no value" marker becomes `NaN` instead of 999.9 TECU
+- **Fix** — a malformed map block no longer shifts TEC values onto the wrong epoch; RMS maps are matched to TEC maps by epoch
+- **Fix** — `get_grid()` no longer crashes when `HGT1 / HGT2 / DHGT` is missing
+- **Fix** — `run_by` is read from its fixed columns (agency names containing spaces work)
+- **Fix** — maps with ascending latitudes are no longer drawn upside down; `vmin` / `vmax` / `cmap` added so TEC above 100 TECU is not clipped
+- **Fix** — `pyproject.toml` was invalid (`python -m build` failed); packaging is now `pyproject.toml`-only, SPDX license, `numpy<2` pin removed
 - **Feature** — `get_exponent()` public helper
-- **Tests** — real test suite with synthetic IONEX files; CI runs tests and a build check on Python 3.10–3.13
+- **Tests / CI** — real test suite with synthetic IONEX files; CI on Python 3.10–3.13 with a build check; Trusted-Publishing release workflow
 
 ### v0.3.0
-- **Fix** — lat/lon grid parsed from file header (`LAT1/LAT2/DLAT`, `LON1/LON2/DLON`) instead of hardcoded; fixes wrong coordinate axes for non-JPL products
-- **Fix** — files with no RMS maps no longer crash; returns NaN-filled array with warning
-- **Fix** — `get_metadata` and `get_grid` now scan only the header block, not the whole file
-- **Fix** — correct `geomag` import path (`geomag.geomag.GeoMag`, not `geomag.GeoMag`)
-- **Fix** — geomagnetic latitude computed from magnetic dip angle; `geo2mag` (non-existent) removed
-- **Fix** — geomagnetic grid built once with vectorised loop (~0.7 s); per-point `GeoMag()` instantiation removed
-- **Fix** — `plt.rc(dict)` replaced with `plt.rcParams.update()`
-- **Fix** — double-backslash in LaTeX ylabel strings corrected
-- **Feature** — day/night terminator overlay (pure numpy, no extra dependencies)
-- **Feature** — `read_metadata=False` default for faster reads
-- **Feature** — all plot functions return `(fig, ax)`
-- **Feature** — `get_grid()` exposed as public helper
+- **Fix** — lat/lon grid parsed from the file header instead of hardcoded
+- **Fix** — files with no RMS maps no longer crash
+- **Fix** — header-only parsing for `get_metadata` and `get_grid`
+- **Fix** — correct `geomag` import path and dip-angle based geomagnetic latitude; `GeoMag` created once per plot
+- **Feature** — day/night terminator overlay, geomagnetic latitude lines, `get_grid()` helper, all plots return `(fig, ax)`, `read_metadata=False` default
 
 ### v0.2.x
 - Intermediate bug fixes (see git log)
@@ -327,42 +305,10 @@ Common file naming: `igsGDDD0.YYi` where `DDD` is the day of year and `YY` is th
 
 ---
 
-## Releasing to PyPI
+## Citing, author and license
 
-Releases are published by `.github/workflows/publish.yml` using PyPI
-[Trusted Publishing](https://docs.pypi.org/trusted-publishers/), so no API
-token is stored in the repository.
+If `ionex_reader` helps your research, please cite the repository: Brawar, B., *ionex_reader: a Python reader for IONEX TEC maps*, https://github.com/bbrawar/ionex_reader.
 
-One-time setup:
+**Author:** Bhuvnesh Brawar — IIT Indore, Space Technology & Radio Cosmology Group · bbrawar@gmail.com
 
-1. Create accounts on [TestPyPI](https://test.pypi.org/account/register/) and [PyPI](https://pypi.org/account/register/) (enable 2FA).
-2. On each site, go to *Your projects → Publishing → Add a new pending publisher* and enter:
-   owner `bbrawar`, repository `ionex_reader`, workflow `publish.yml`,
-   environment `testpypi` (on TestPyPI) or `pypi` (on PyPI).
-3. In the GitHub repo, create environments `testpypi` and `pypi` under *Settings → Environments*.
-
-Each release:
-
-1. Bump `__version__` in `ionex_reader/ionex.py` and add a changelog entry.
-2. *Actions → Publish to PyPI → Run workflow* with target `testpypi`, then check
-   `pip install -i https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ ionex_reader`.
-3. Create a GitHub Release (tag `vX.Y.Z`); publishing it uploads to PyPI.
-
----
-
-## Contributing
-
-Bug reports and pull requests are welcome at [github.com/bbrawar/ionex_reader](https://github.com/bbrawar/ionex_reader/issues).  
-Please attach the IONEX file that triggered the issue where applicable.
-
----
-
-## Author
-
-**Bhuvnesh Brawar** — IIT Indore, Space Technology & Radio Cosmology Group  
-📧 bbrawar@gmail.com
-
-## License
-
-[MIT](LICENSE)
-
+Released under the [MIT License](LICENSE).
