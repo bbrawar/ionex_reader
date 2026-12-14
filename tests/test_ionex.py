@@ -110,12 +110,20 @@ def test_plots_return_fig_ax(ionex_file):
     import matplotlib.pyplot as plt
 
     ds = read_ionex(ionex_file())
-    fig, ax = plot_tec_map(ds.tec.isel(time=0), add_terminator=True, vmax=None)
-    assert ax.images[0].origin == 'upper'
+    from matplotlib.collections import QuadMesh
+
+    def mesh_of(ax):
+        return next(c for c in ax.collections if isinstance(c, QuadMesh))
+
+    tec0 = ds.tec.isel(time=0)
+    fig, ax = plot_tec_map(tec0, add_terminator=True, vmax=None)
+    np.testing.assert_allclose(np.asarray(mesh_of(ax).get_array()).ravel(), tec0.values.ravel())
     fig, ax = plot_rms_map(ds.rms.isel(time=0))
-    # ascending latitudes must flip the image origin
-    fig, ax = plot_tec_map(ds.tec.isel(time=0).sortby('latitude'))
-    assert ax.images[0].origin == 'lower'
+    # ascending latitudes are drawn with their own coordinates (no flip)
+    asc = tec0.sortby('latitude')
+    fig, ax = plot_tec_map(asc)
+    np.testing.assert_allclose(np.asarray(mesh_of(ax).get_array()).ravel(), asc.values.ravel())
+    fig, ax = plot_tec_map(ds.tec.isel(time=0).values)
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         fig, ax = plot_time_series(ds, lat=1.0, lon=1.0)
@@ -130,3 +138,39 @@ def test_negative_and_truncated_values():
         parse_map(block.replace('  100  101', '  100', 1))
     with pytest.raises(ValueError):
         parse_map(block.replace('  100  101', '  1x0  101', 1))
+
+
+def test_read_gzip(tmp_path):
+    import gzip
+    p = tmp_path / 'test.INX.gz'
+    p.write_bytes(gzip.compress(make_ionex().encode()))
+    ds = read_ionex(p)
+    assert ds.sizes['time'] == 3
+    assert ds.tec.values[0, 0, 0] == pytest.approx(10.0)
+
+
+def test_read_truncated_gzip(tmp_path):
+    import gzip
+    text = make_ionex().encode()
+    p = tmp_path / 'cut.INX.gz'
+    # keep the header and all TEC maps, cut inside the RMS section
+    cut = text.index(b'START OF RMS MAP') + 200
+    full = gzip.compress(text)
+    # find a compressed prefix that inflates past the cut point
+    import zlib
+    for n in range(100, len(full), 50):
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        if len(d.decompress(full[:n])) > cut:
+            break
+    p.write_bytes(full[:n])
+    with pytest.warns(UserWarning, match='truncated gzip'):
+        ds = read_ionex(p)
+    assert ds.sizes['time'] == 3
+    assert not np.isnan(ds.tec.values).any()
+
+
+def test_unix_compress_is_reported(tmp_path):
+    p = tmp_path / 'x.Z'
+    p.write_bytes(b'\x1f\x9d\x90' + b'\x00' * 20)
+    with pytest.raises(ValueError, match='Unix-compressed'):
+        read_ionex(p)

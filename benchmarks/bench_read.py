@@ -5,7 +5,7 @@ Usage::
 
     python benchmarks/bench_read.py            # default products, 5 repeats
     python benchmarks/bench_read.py -n 10      # more repeats
-    python benchmarks/bench_read.py FILE.INX   # time your own (decompressed) files
+    python benchmarks/bench_read.py FILE.INX   # time your own files (plain or .gz)
 
 The synthetic files use the grid and map cadence of common products, so the
 numbers are representative without needing a download.

@@ -19,10 +19,14 @@ v0.3.1
                HGT1 / HGT2 / DHGT record is absent.
   * BUG FIX  — get_metadata() reads PGM / RUN BY / DATE by its fixed columns,
                so agencies whose names contain single spaces parse correctly.
-  * BUG FIX  — map plots honour ascending latitude grids (image was flipped)
-               and accept vmin / vmax / cmap (TEC > 100 TECU was clipped).
+  * BUG FIX  — maps are drawn with pcolormesh: ascending latitude grids are
+               no longer flipped, and standard 2.5x5 grids no longer need
+               scipy/pykdtree (imshow re-projection raised ImportError).
+               vmin / vmax / cmap added (TEC > 100 TECU was clipped).
   * PERF     — read_ionex() is 14-19x faster: map blocks are parsed without
                regular expressions and each map is converted in one call.
+  * FEATURE  — read_ionex() reads gzip-compressed files (.gz) directly,
+               including truncated downloads (with a warning).
 
 v0.3.0
   * BUG FIX  — latitude / longitude grids are now parsed directly from the
@@ -55,6 +59,7 @@ v0.1.0  Initial release
 
 import warnings
 import re
+import zlib
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -392,6 +397,46 @@ def get_metadata(header):
 # 3.  CORE READER
 # ===========================================================================
 
+def _read_text(filename):
+    """
+    Return the text of a plain or gzip-compressed IONEX file.
+
+    Gzip data is inflated with :mod:`zlib` directly so that a truncated
+    download still yields everything up to the break (``gzip.open`` would
+    raise ``EOFError`` and lose it).
+    """
+    with open(filename, 'rb') as f:
+        raw = f.read()
+
+    if raw[:2] == b'\x1f\x8b':
+        parts = []
+        while raw:
+            d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            try:
+                parts.append(d.decompress(raw))
+            except zlib.error as exc:
+                warnings.warn(f"'{filename}': corrupt gzip data ({exc}); "
+                              "reading what could be decompressed.", UserWarning)
+                break
+            if not d.eof:
+                warnings.warn(
+                    f"'{filename}' is a truncated gzip file; reading the part "
+                    "that could be decompressed. Incomplete maps are skipped.",
+                    UserWarning,
+                )
+                break
+            raw = d.unused_data          # next gzip member, if any
+        raw = b''.join(parts)
+    elif raw[:2] == b'\x1f\x9d':
+        raise ValueError(
+            f"'{filename}' is Unix-compressed (.Z). Decompress it first, "
+            "e.g. 'gzip -d FILE.Z' or 'uncompress FILE.Z'."
+        )
+
+    # IONEX is ASCII; latin-1 decodes any byte and is the fastest codec.
+    return raw.decode('latin-1')
+
+
 def read_ionex(filename, read_metadata=False):
     """
     Read an IONEX file and return an xarray Dataset.
@@ -409,8 +454,11 @@ def read_ionex(filename, read_metadata=False):
 
     Parameters
     ----------
-    filename : str
-        Path to the IONEX file (plain text, not compressed).
+    filename : str or path-like
+        Path to the IONEX file, plain text or gzip-compressed (``.gz``; the
+        format is detected from the file contents, not the extension).
+        A truncated ``.gz`` file is read up to where it breaks, with a
+        ``UserWarning``; incomplete maps at the end are skipped.
     read_metadata : bool, optional
         If ``True``, parse and attach ``ionex_version`` and ``run_by`` as
         Dataset attributes.  Defaults to ``False`` for faster reads.
@@ -419,8 +467,7 @@ def read_ionex(filename, read_metadata=False):
     -------
     xr.Dataset
     """
-    with open(filename, encoding='utf-8', errors='replace') as f:
-        ionex_str = f.read()
+    ionex_str = _read_text(filename)
 
     # Extract header once — all header-only parsing uses this small slice.
     # get_grid and get_metadata never see the map data blocks.
@@ -783,30 +830,25 @@ def _plot_geomagnetic_latitude_lines(ax,
 # 7.  MAP PLOTTING HELPERS
 # ===========================================================================
 
-def _map_extent(data):
+def _map_coords(data):
     """
-    Return ``(extent, origin)`` for ``imshow`` from a map's coordinates.
+    Return ``(lons, lats, values)`` for a 2-D map.
 
-    *extent* is ``(lon_min, lon_max, lat_min, lat_max)`` padded by half a cell
-    so pixels are centred on their coordinates; *origin* is ``'upper'`` for the
-    usual IONEX north-to-south latitude order and ``'lower'`` for ascending
-    latitudes.  Plain numpy arrays (no coordinates) are assumed to be global,
-    north-to-south.
+    Coordinates come from an ``xr.DataArray``; a plain numpy array is assumed
+    to be a global grid ordered north-to-south and west-to-east, as in IONEX.
     """
+    values = np.asarray(data, dtype=float)
     try:
-        lon = np.asarray(data.longitude.values, dtype=float)
-        lat = np.asarray(data.latitude.values, dtype=float)
+        lons = np.asarray(data.longitude.values, dtype=float)
+        lats = np.asarray(data.latitude.values, dtype=float)
     except AttributeError:
-        return (-180.0, 180.0, -90.0, 90.0), 'upper'
-    dlon = abs(float(lon[1] - lon[0])) / 2 if lon.size > 1 else 0
-    dlat = abs(float(lat[1] - lat[0])) / 2 if lat.size > 1 else 0
-    extent = (float(lon.min()) - dlon, float(lon.max()) + dlon,
-              float(lat.min()) - dlat, float(lat.max()) + dlat)
-    origin = 'lower' if lat.size > 1 and lat[-1] > lat[0] else 'upper'
-    return extent, origin
+        n_lat, n_lon = values.shape
+        lats = np.linspace(87.5, -87.5, n_lat) if n_lat > 1 else np.array([0.0])
+        lons = np.linspace(-180.0, 180.0, n_lon) if n_lon > 1 else np.array([0.0])
+    return lons, lats, values
 
 
-def _base_map_fig(data, cmap, vmin, vmax, title, cbar_label, extent, origin='upper'):
+def _base_map_fig(data, cmap, vmin, vmax, title, cbar_label):
     """Shared map-setup logic for TEC and RMS maps."""
     proj = ccrs.PlateCarree()
     fig, ax = plt.subplots(1, 1, subplot_kw=dict(projection=proj), figsize=(12, 5))
@@ -814,8 +856,13 @@ def _base_map_fig(data, cmap, vmin, vmax, title, cbar_label, extent, origin='upp
     ax.add_feature(cfeature.BORDERS,
                    linewidth=0.4, alpha=0.6)
 
-    h = ax.imshow(data, cmap=cmap, vmin=vmin, vmax=vmax,
-                  extent=extent, transform=proj, origin=origin)
+    # pcolormesh draws each cell centred on its coordinate in any latitude
+    # order, and (unlike imshow) needs no image re-projection, which would
+    # require scipy or pykdtree.
+    lons, lats, values = _map_coords(data)
+    h = ax.pcolormesh(lons, lats, values, cmap=cmap, vmin=vmin, vmax=vmax,
+                      shading='nearest', transform=proj)
+    ax.set_global()
 
     gl = ax.gridlines(draw_labels=True, linewidth=0.8, color='gray',
                       alpha=0.5, linestyle='--')
@@ -887,11 +934,9 @@ def plot_tec_map(tecmap,
     except Exception:
         title = 'VTEC map'
 
-    extent, origin = _map_extent(tecmap)
-
     fig, ax = _base_map_fig(
         tecmap, cmap=cmap, vmin=vmin, vmax=vmax,
-        title=title, cbar_label=_CBAR_LABEL, extent=extent, origin=origin,
+        title=title, cbar_label=_CBAR_LABEL,
     )
 
     if add_geomagnetic_lines:
@@ -950,11 +995,9 @@ def plot_rms_map(rmsmap,
     except Exception:
         title = 'TEC RMS map'
 
-    extent, origin = _map_extent(rmsmap)
-
     fig, ax = _base_map_fig(
         rmsmap, cmap=cmap, vmin=vmin, vmax=vmax,
-        title=title, cbar_label=_CBAR_LABEL, extent=extent, origin=origin,
+        title=title, cbar_label=_CBAR_LABEL,
     )
 
     if add_geomagnetic_lines:

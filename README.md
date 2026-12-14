@@ -45,7 +45,8 @@ plot_tec_map(ds.tec.isel(time=6), add_terminator=True)
   - day/night **solar terminator** and night shading (pure numpy, no extra dependency),
   - **geomagnetic latitude** lines with the magnetic equator and ±30° (EIA) highlighted (optional `geomag` package).
 - **Time series** of TEC or RMS at any location (snapped to the nearest grid point).
-- **Fast** — a full-day 2.5° × 5° IGS/CODE file reads in about 10 ms (see [Performance](#performance)).
+- **Reads `.gz` directly** — no need to decompress; truncated downloads are read up to the break, with a warning.
+- **Fast** — a real 15-minute UPC file (97 maps, 6.3 MB) reads in under 60 ms (see [Performance](#performance)).
 - **Low-level parsers** exposed for custom pipelines.
 
 ---
@@ -81,7 +82,7 @@ pip install -e ".[dev]"
 import matplotlib.pyplot as plt
 from ionex_reader import read_ionex, plot_tec_map, plot_rms_map, plot_time_series
 
-# 1. Read a (decompressed) IONEX file
+# 1. Read an IONEX file (plain or .gz)
 ds = read_ionex("igsg0010.24i", read_metadata=True)
 print(ds)
 # <xarray.Dataset>
@@ -183,7 +184,7 @@ plot_tec_map(ds.tec.isel(time=0).values, add_terminator=True,
 
 #### `read_ionex(filename, read_metadata=False) -> xr.Dataset`
 
-Read an uncompressed IONEX file. `filename` may be a `str` or `pathlib.Path`.
+Read an IONEX file, plain text or gzip-compressed (`.gz`, detected from the file contents). `filename` may be a `str` or `pathlib.Path`. A truncated `.gz` file is read as far as it goes, with a `UserWarning`; incomplete maps at the end are skipped (their RMS becomes `NaN`). Unix `.Z` files must be decompressed first.
 `read_metadata=True` adds `ionex_version` and `run_by` to `ds.attrs`.
 Raises `ValueError` if the file has no valid TEC maps or no grid records. Malformed map blocks and missing RMS maps produce a `UserWarning`.
 
@@ -234,18 +235,36 @@ Daily global maps are published by the IGS and its analysis centres, for example
 - [BKG](https://igs.bkg.bund.de/root_ftp/IGS/products/ionosphere/)
 - [JPL](https://sideshow.jpl.nasa.gov/pub/iono_daily/IONEX_rapid/)
 
-Names follow the legacy pattern `cccgDDD0.YYi` (`ccc` = centre, `DDD` = day of year, `YY` = year), e.g. `igsg0010.24i`, or the long form `IGS0OPSFIN_20240010000_01D_02H_GIM.INX`. Files are distributed compressed (`.Z` or `.gz`); decompress them before reading:
+Names follow the legacy pattern `cccgDDD0.YYi` (`ccc` = centre, `DDD` = day of year, `YY` = year), e.g. `igsg0010.24i`, or the long form `IGS0OPSFIN_20240010000_01D_02H_GIM.INX`. Current files are gzip-compressed (`.INX.gz`) and can be passed to `read_ionex()` as they are. Older files use Unix compress (`.Z`); decompress those first:
 
 ```bash
-gunzip IGS0OPSFIN_20240010000_01D_02H_GIM.INX.gz
-uncompress igsg0010.24i.Z        # or: gzip -d igsg0010.24i.Z
+gzip -d igsg0010.24i.Z
+```
+
+Each daily file contains the midnight map at both ends (00:00 and 24:00), so when you combine days drop the duplicate:
+
+```python
+import glob, xarray as xr
+ds = xr.concat([read_ionex(f) for f in sorted(glob.glob("UPC0OPSRAP_2026*_GIM.INX.gz"))], dim="time")
+ds = ds.drop_duplicates("time")
 ```
 
 ---
 
 ## Performance
 
-`read_ionex()` makes one pass over each map with plain string operations and converts all values of a map with a single numpy call. Timings from `python benchmarks/bench_read.py` (synthetic files with real product layouts, Python 3.13, best of 5):
+`read_ionex()` makes one pass over each map with plain string operations and converts all values of a map with a single numpy call.
+
+**Real data** — 28 daily UPC rapid files (`UPC0OPSRAP_2026001…031`, 15-minute maps, 97 TEC + 97 RMS maps on a 2.5° × 5° grid, 6.3 MB uncompressed / 1.3 MB gzipped), Python 3.13, median per file:
+
+| Version | Plain `.INX` | `.INX.gz` |
+|---------|-------------:|----------:|
+| v0.3.0 | 845 ms | not supported |
+| v0.3.1 | 57 ms | 66 ms |
+
+A whole month (28 `.gz` files) reads in about 1.7 s. Results are identical to the previous parser on every file.
+
+**Synthetic layouts** — `python benchmarks/bench_read.py` (best of 5):
 
 | Product layout | File size | v0.3.0 | v0.3.1 | Speed-up |
 |----------------|----------:|-------:|-------:|---------:|
@@ -254,7 +273,7 @@ uncompress igsg0010.24i.Z        # or: gzip -d igsg0010.24i.Z
 | UPC rapid, 15 min, 2.5° × 5° (97 maps) | 6.3 MB | 806 ms | 44 ms | 18× |
 | 1 h, 1° × 1° (25 maps) | 16.8 MB | 2.48 s | 176 ms | 14× |
 
-Time your own files with `python benchmarks/bench_read.py path/to/file.INX`.
+Time your own files (plain or `.gz`) with `python benchmarks/bench_read.py path/to/*.INX.gz`.
 
 Background notes on IONEX products and analysis centres are in [docs/ionex_background.md](docs/ionex_background.md).
 
@@ -304,10 +323,11 @@ Releases are uploaded by `.github/workflows/publish.yml` using PyPI [Trusted Pub
 - **Fix** — a malformed map block no longer shifts TEC values onto the wrong epoch; RMS maps are matched to TEC maps by epoch
 - **Fix** — `get_grid()` no longer crashes when `HGT1 / HGT2 / DHGT` is missing
 - **Fix** — `run_by` is read from its fixed columns (agency names containing spaces work)
-- **Fix** — maps with ascending latitudes are no longer drawn upside down; `vmin` / `vmax` / `cmap` added so TEC above 100 TECU is not clipped
+- **Fix** — maps are drawn with `pcolormesh`: global 2.5° × 5° maps no longer fail with `ImportError` when scipy/pykdtree is missing, and ascending latitude grids are not flipped; `vmin` / `vmax` / `cmap` added so TEC above 100 TECU is not clipped
 - **Fix** — `pyproject.toml` was invalid (`python -m build` failed); packaging is now `pyproject.toml`-only, SPDX license, `numpy<2` pin removed
-- **Performance** — `read_ionex()` is 14–19× faster (regex-free map parsing, one integer conversion per map); benchmark script in `benchmarks/`
+- **Performance** — `read_ionex()` is 14–19× faster (845 → 57 ms on a real UPC 15-min file) (regex-free map parsing, one integer conversion per map); benchmark script in `benchmarks/`
 - **Cleanup** — removed the obsolete `ionex_reader_old/` scripts and the duplicate `requirements.txt`; IONEX background notes moved to `docs/`
+- **Feature** — `read_ionex()` reads `.gz` files directly, including truncated downloads
 - **Feature** — `get_exponent()` public helper
 - **Tests / CI** — real test suite with synthetic IONEX files; CI on Python 3.10–3.13 with a build check; Trusted-Publishing release workflow
 
