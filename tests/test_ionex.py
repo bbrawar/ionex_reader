@@ -120,3 +120,13 @@ def test_plots_return_fig_ax(ionex_file):
         warnings.simplefilter('ignore')
         fig, ax = plot_time_series(ds, lat=1.0, lon=1.0)
     plt.close('all')
+
+
+def test_negative_and_truncated_values():
+    block = make_ionex().split('START OF TEC MAP')[1]
+    neg = block.replace('  100  101', ' -100  101', 1)
+    assert parse_map(neg)[0, 0] == pytest.approx(-10.0)
+    with pytest.raises(ValueError, match='inconsistent'):
+        parse_map(block.replace('  100  101', '  100', 1))
+    with pytest.raises(ValueError):
+        parse_map(block.replace('  100  101', '  1x0  101', 1))

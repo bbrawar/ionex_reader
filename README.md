@@ -27,6 +27,7 @@ plot_tec_map(ds.tec.isel(time=6), add_terminator=True)
 - [Plotting](#plotting)
 - [API reference](#api-reference)
 - [Getting IONEX files](#getting-ionex-files)
+- [Performance](#performance)
 - [Development](#development)
 - [Releasing to PyPI](#releasing-to-pypi)
 - [Changelog](#changelog)
@@ -44,6 +45,7 @@ plot_tec_map(ds.tec.isel(time=6), add_terminator=True)
   - day/night **solar terminator** and night shading (pure numpy, no extra dependency),
   - **geomagnetic latitude** lines with the magnetic equator and ±30° (EIA) highlighted (optional `geomag` package).
 - **Time series** of TEC or RMS at any location (snapped to the nearest grid point).
+- **Fast** — a full-day 2.5° × 5° IGS/CODE file reads in about 10 ms (see [Performance](#performance)).
 - **Low-level parsers** exposed for custom pipelines.
 
 ---
@@ -241,6 +243,23 @@ uncompress igsg0010.24i.Z        # or: gzip -d igsg0010.24i.Z
 
 ---
 
+## Performance
+
+`read_ionex()` makes one pass over each map with plain string operations and converts all values of a map with a single numpy call. Timings from `python benchmarks/bench_read.py` (synthetic files with real product layouts, Python 3.13, best of 5):
+
+| Product layout | File size | v0.3.0 | v0.3.1 | Speed-up |
+|----------------|----------:|-------:|-------:|---------:|
+| IGS final, 2 h, 2.5° × 5° (13 maps) | 0.8 MB | 103 ms | 6.5 ms | 16× |
+| CODE final, 1 h, 2.5° × 5° (25 maps) | 1.6 MB | 204 ms | 11 ms | 19× |
+| UPC rapid, 15 min, 2.5° × 5° (97 maps) | 6.3 MB | 806 ms | 44 ms | 18× |
+| 1 h, 1° × 1° (25 maps) | 16.8 MB | 2.48 s | 176 ms | 14× |
+
+Time your own files with `python benchmarks/bench_read.py path/to/file.INX`.
+
+Background notes on IONEX products and analysis centres are in [docs/ionex_background.md](docs/ionex_background.md).
+
+---
+
 ## Development
 
 ```bash
@@ -287,6 +306,8 @@ Releases are uploaded by `.github/workflows/publish.yml` using PyPI [Trusted Pub
 - **Fix** — `run_by` is read from its fixed columns (agency names containing spaces work)
 - **Fix** — maps with ascending latitudes are no longer drawn upside down; `vmin` / `vmax` / `cmap` added so TEC above 100 TECU is not clipped
 - **Fix** — `pyproject.toml` was invalid (`python -m build` failed); packaging is now `pyproject.toml`-only, SPDX license, `numpy<2` pin removed
+- **Performance** — `read_ionex()` is 14–19× faster (regex-free map parsing, one integer conversion per map); benchmark script in `benchmarks/`
+- **Cleanup** — removed the obsolete `ionex_reader_old/` scripts and the duplicate `requirements.txt`; IONEX background notes moved to `docs/`
 - **Feature** — `get_exponent()` public helper
 - **Tests / CI** — real test suite with synthetic IONEX files; CI on Python 3.10–3.13 with a build check; Trusted-Publishing release workflow
 

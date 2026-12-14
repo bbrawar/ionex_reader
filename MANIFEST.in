@@ -1,3 +1,2 @@
 include LICENSE README.md
 recursive-include tests *.py
-prune ionex_reader_old

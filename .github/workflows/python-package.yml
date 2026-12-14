@@ -25,7 +25,7 @@ jobs:
         python -m pip install --upgrade pip
         python -m pip install -e ".[dev]"
     - name: Lint with ruff (syntax errors and undefined names)
-      run: ruff check --select E9,F63,F7,F82 ionex_reader tests
+      run: ruff check --select E9,F63,F7,F82 ionex_reader tests benchmarks
     - name: Run tests
       env:
         MPLBACKEND: Agg

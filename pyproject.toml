@@ -73,6 +73,3 @@ version = {attr = "ionex_reader.ionex.__version__"}
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]
-
-[tool.ruff]
-extend-exclude = ["ionex_reader_old"]
