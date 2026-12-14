@@ -23,6 +23,7 @@ plot_tec_map(ds.tec.isel(time=6), add_terminator=True)
 - [Features](#features)
 - [Installation](#installation)
 - [Quick start](#quick-start)
+- [Example notebook](#example-notebook)
 - [The returned Dataset](#the-returned-dataset)
 - [Plotting](#plotting)
 - [API reference](#api-reference)
@@ -112,6 +113,21 @@ ds.to_netcdf("igsg0010_2024.nc")
 ```
 
 > **Note:** latitudes are stored north → south, as in the file. When slicing with `sel`, give the latitude bounds high-to-low (`slice(40, 5)`), or call `ds.sortby("latitude")` first.
+
+---
+
+## Example notebook
+
+[`examples/ionex_reader_examples.ipynb`](examples/ionex_reader_examples.ipynb) runs every example in this README on a real file, with the outputs saved, so you can read it on GitHub without running anything. It covers reading, xarray selection, TEC/RMS maps, the terminator, geomagnetic lines, time series, the low-level helpers, combining days and NetCDF export.
+
+The sample file is [`examples/data/UPC0OPSRAP_20260190000_01D_15M_GIM.INX.gz`](examples/data): the UPC rapid global ionosphere map for 19 January 2026, a disturbed day with TEC up to 166 TECU, with 15-minute maps on a 2.5° × 5° grid (1.3 MB gzipped). It is only in the GitHub repository, not in the PyPI package.
+
+```bash
+git clone https://github.com/bbrawar/ionex_reader.git
+cd ionex_reader/examples
+pip install "ionex_reader[geomag]" jupyter
+jupyter notebook ionex_reader_examples.ipynb
+```
 
 ---
 
@@ -329,6 +345,8 @@ Releases are uploaded by `.github/workflows/publish.yml` using PyPI [Trusted Pub
 - **Cleanup** — removed the obsolete `ionex_reader_old/` scripts and the duplicate `requirements.txt`; IONEX background notes moved to `docs/`
 - **Feature** — `read_ionex()` reads `.gz` files directly, including truncated downloads
 - **Feature** — `get_exponent()` public helper
+- **Docs** — example notebook with saved outputs and a sample UPC file in `examples/`
+- **Fix** — geomagnetic lines now reach the dateline; `plot_time_series` no longer emits an xarray `FutureWarning`
 - **Tests / CI** — real test suite with synthetic IONEX files; CI on Python 3.10–3.13 with a build check; Trusted-Publishing release workflow
 
 ### v0.3.0

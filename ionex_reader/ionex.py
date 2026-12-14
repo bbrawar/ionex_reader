@@ -743,10 +743,10 @@ def _plot_geomagnetic_latitude_lines(ax,
     # ------------------------------------------------------------------
     # Step 1 — build a (geo_lat × lon) grid of magnetic dip-latitudes.
     # GeoMag is instantiated ONCE here (loads WMM file from disk once).
-    # Grid resolution: 2.5° lat × 5° lon → 73 × 72 = 5 256 points, ~0.7 s.
+    # Grid resolution: 2.5° lat × 5° lon → 73 × 73 = 5 329 points, ~0.7 s.
     # ------------------------------------------------------------------
     gm       = GeoMag()
-    lons     = np.arange(-180, 180,  5.0)
+    lons     = np.arange(-180, 180.1, 5.0)   # include 180 so lines reach the dateline
     geo_lats = np.arange( -90,  91,  2.5)
 
     mag_lat_grid = np.empty((len(geo_lats), len(lons)), dtype=np.float32)
@@ -1042,8 +1042,8 @@ def plot_time_series(ds, lat, lon, variable='tec'):
     if variable not in ds:
         raise ValueError(f"Variable '{variable}' not in dataset. Choose 'tec' or 'rms'.")
 
-    lat_idx = int(np.abs(ds.latitude  - lat).argmin())
-    lon_idx = int(np.abs(ds.longitude - lon).argmin())
+    lat_idx = int(np.argmin(np.abs(ds.latitude.values - lat)))
+    lon_idx = int(np.argmin(np.abs(ds.longitude.values - lon)))
 
     actual_lat = float(ds.latitude[lat_idx])
     actual_lon = float(ds.longitude[lon_idx])
