@@ -5,6 +5,9 @@
 [![Tests](https://github.com/bbrawar/ionex_reader/actions/workflows/python-package.yml/badge.svg)](https://github.com/bbrawar/ionex_reader/actions/workflows/python-package.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
+
+[![Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/bbrawar/ionex_reader?utm_source=readme&utm_medium=badge)
+
 **Read, process and visualise IONEX ionospheric Total Electron Content (TEC) maps as [xarray](https://docs.xarray.dev/) Datasets.**
 
 IONEX (IONosphere map EXchange format) is the standard format in which IGS analysis centres (CODE, JPL, ESA, UPC, CAS, WHU, the IGS combined product, …) distribute global maps of vertical TEC. `ionex_reader` turns one of these text files into a labelled `xarray.Dataset` in a single call, and gives you publication-ready maps and time-series plots on top.
