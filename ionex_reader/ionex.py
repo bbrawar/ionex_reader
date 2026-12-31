@@ -486,10 +486,18 @@ def read_ionex(filename, read_metadata=False):
     tecmaps = []
     epochs  = []
     for block in tec_blocks:
+        # The final TEC block can include the RMS section. Never borrow
+        # its epoch when the TEC epoch is missing.
+        epoch_block = block
+        if 'START OF RMS MAP' in block:
+            epoch_block = re.split(
+                r'^[ \t]*(?:[0-9]+[ \t]+)?(?:END OF TEC MAP|START OF RMS MAP)[ \t]*\r?$',
+                block, maxsplit=1, flags=re.MULTILINE,
+            )[0]
         # Parse epoch and map together so that a failure in either never
         # leaves the two lists out of step.
         try:
-            epoch = get_epoch(block)
+            epoch = get_epoch(epoch_block)
             tecmap = parse_map(block, exponent)
             if tecmap.shape != shape:
                 raise ValueError(
