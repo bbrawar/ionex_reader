@@ -31,6 +31,47 @@ def test_epoch_24h_rolls_to_next_day(ionex_file):
     assert ds.time.values[-1] == np.datetime64('2024-01-02T00:00:00')
 
 
+@pytest.mark.parametrize('blank_index', [False, True])
+def test_missing_final_tec_epoch_does_not_reuse_first_rms_epoch(tmp_path, blank_index):
+    lines = make_ionex(rms=True).splitlines(keepends=True)
+    starts = [i for i, line in enumerate(lines) if 'START OF TEC MAP' in line]
+    del lines[starts[-1] + 1]  # Remove only the final TEC epoch record.
+    if blank_index:
+        rms = next(i for i, line in enumerate(lines) if 'START OF RMS MAP' in line)
+        lines[rms] = ' ' * 60 + 'START OF RMS MAP\n'
+    path = tmp_path / 'missing_epoch.24i'
+    path.write_text(''.join(lines))
+
+    with pytest.warns(UserWarning, match='Skipping malformed TEC block'):
+        ds = read_ionex(path)
+
+    expected = np.array(['2024-01-01T00:00', '2024-01-01T12:00'], dtype='datetime64[m]')
+    np.testing.assert_array_equal(ds.time.values, expected)
+
+
+def test_incomplete_tec_row_does_not_take_damaged_end_record_number(tmp_path):
+    lines = make_ionex(rms=True).splitlines(keepends=True)
+    end = max(i for i, line in enumerate(lines) if 'END OF TEC MAP' in line)
+    lines[end] = '     3\n'  # Only the damaged end record’s index remains.
+    lines[end - 1] = lines[end - 1].rsplit(maxsplit=1)[0] + '\n'
+    path = tmp_path / 'short_row.24i'
+    path.write_text(''.join(lines))
+
+    with pytest.warns(UserWarning, match='Skipping malformed TEC block'):
+        ds = read_ionex(path)
+    assert ds.sizes['time'] == 2
+
+
+def test_rms_label_in_comment_does_not_cut_off_tec(tmp_path):
+    lines = make_ionex(rms=True).splitlines(keepends=True)
+    start = max(i for i, line in enumerate(lines) if 'START OF TEC MAP' in line)
+    lines.insert(start + 2, 'See START OF RMS MAP'.ljust(60) + 'COMMENT\n')
+    path = tmp_path / 'comment.24i'
+    path.write_text(''.join(lines))
+
+    assert read_ionex(path).sizes['time'] == 3
+
+
 def test_header_exponent_is_used(ionex_file):
     ds = read_ionex(ionex_file(header_exponent=-2))
     assert ds.tec.values[0, 0, 0] == pytest.approx(1.0)
